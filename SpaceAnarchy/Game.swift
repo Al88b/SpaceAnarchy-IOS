@@ -348,6 +348,9 @@ final class Game {
 		drawExplosions(c)
 		drawHud(c)
 
+		// Cakes go down before the WINNER / LOSER text so they never cover it
+		drawPointsPods(c)
+
 		let smallY = Game.screenHeight / 2 + Game.glyphHeight / 2 + 8
 		let lineGap = Game.glyphHeight + 4
 
@@ -370,8 +373,6 @@ final class Game {
 			drawSmallText(c, Game.screenWidth / 2, smallY + lineGap, 255, 255, 255, .centre, 1.0,
 			              "MISERY WILL REIGN IN THE SOLAR SYSTEM FOR MILLENNIA")
 		}
-
-		drawPointsPods(c)
 	}
 
 	private func image(for e: Entity) -> CGImage {
