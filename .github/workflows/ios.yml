@@ -1,0 +1,167 @@
+# Builds the iPhone app on every push and pull request.
+#
+# The build is an unsigned .ipa: sideloading tools (AltStore, Sideloadly)
+# sign it with your own Apple ID as they install it. See README.md.
+#
+# Each run's artifacts (Actions tab > the run > Artifacts) hold
+# SpaceAnarchy-<version>.ipa. On pushes to a branch it is also committed to
+# the top of the branch as SpaceAnarchy.ipa, so it is included in
+# Code > Download ZIP. Pushing a tag such as v1.2.0 builds version 1.2.0 and
+# attaches the .ipa to a GitHub Release.
+#
+# The run also starts the game in the iPhone simulator, lets it play itself
+# for two minutes, and fails if it crashes.
+
+name: iOS build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One build per branch at a time: a newer push cancels an older build, so two
+# builds never race to commit SpaceAnarchy.ipa
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Work out the version
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then v="${GITHUB_REF_NAME#v}"; else v="1.0.0"; fi
+          echo "VERSION_NAME=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
+      - name: Make the Xcode project
+        run: |
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Build for iPhone (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project SpaceAnarchy.xcodeproj -scheme SpaceAnarchy \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="$VERSION_NAME" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | grep -E "error:|warning:|BUILD|\*\*" | grep -v "appintentsmetadataprocessor" | tail -n 80
+
+      - name: Make the .ipa
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/SpaceAnarchy.app dist/Payload/
+          (cd dist && zip -qry "SpaceAnarchy-$VERSION_NAME.ipa" Payload && rm -rf Payload)
+          ls -l dist
+
+      - name: Test in the iPhone simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project SpaceAnarchy.xcodeproj -scheme SpaceAnarchy \
+            -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|BUILD" | tail -n 20
+
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          phones = [x for rt in sorted(d, reverse=True) if "iOS" in rt for x in d[rt] if x["name"].startswith("iPhone")]
+          print(phones[0]["udid"])')
+          echo "Simulator: $(xcrun simctl list devices | grep "$device")"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b > /dev/null
+          xcrun simctl install "$device" build-sim/Build/Products/Debug-iphonesimulator/SpaceAnarchy.app
+          xcrun simctl launch "$device" com.al88b.spaceanarchy -demo
+
+          mkdir -p shots
+          for t in 3 15 30 45 60 75 90 105 120; do
+            sleep_for=$(( t - ${last:-0} )); last=$t
+            sleep "$sleep_for"
+            xcrun simctl io "$device" screenshot "shots/$t.png" > /dev/null 2>&1
+            if ! xcrun simctl spawn "$device" launchctl list | grep -q "com.al88b.spaceanarchy"; then
+              echo "::error::The game stopped running after about ${t}s"
+              ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i spaceanarchy && \
+                head -c 6000 ~/Library/Logs/DiagnosticReports/SpaceAnarchy* 2>/dev/null
+              exit 1
+            fi
+            echo "Still running at ${t}s"
+          done
+
+          # Small copies of the screenshots, printed so they can be checked from the log
+          for f in shots/*.png; do
+            sips -Z 640 -s format jpeg -s formatOptions 60 "$f" --out "${f%.png}.jpg" > /dev/null
+            echo "--- screenshot $(basename "$f" .png)s ---"
+            base64 -i "${f%.png}.jpg" | tr -d '\n'
+            echo
+            echo "--- end ---"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpaceAnarchy-iOS-${{ env.VERSION_NAME }}
+          path: |
+            dist/*.ipa
+            shots/*.png
+
+      - name: Put the .ipa in the branch
+        # Commits the .ipa to the top of the branch as SpaceAnarchy.ipa, so it
+        # is included when someone downloads the branch with Code > Download
+        # ZIP. Only when the app itself changed, so the repository doesn't
+        # gain a new copy on every push. Pushes made with GITHUB_TOKEN don't
+        # start another workflow run.
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          out=SpaceAnarchy.ipa
+          app='SpaceAnarchy project.yml .github/workflows/ios.yml'
+          rebuild=yes
+          # The checkout is shallow, so fetch the previous tip to compare with
+          if [ -f "$out" ] && [ -n "$BEFORE" ] && \
+             git fetch --no-tags --depth=1 origin "$BEFORE" 2>/dev/null; then
+            if git diff --quiet "$BEFORE" HEAD -- $app; then
+              rebuild=no
+            fi
+          fi
+          if [ "$rebuild" = no ]; then
+            echo "The app is unchanged; keeping the .ipa already in the branch"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for try in 1 2 3; do
+            # Commit on top of the branch as it is now, but only if nobody has
+            # pushed app changes since this build started (their build will
+            # update the .ipa instead)
+            git fetch --no-tags --depth=1 origin "$GITHUB_REF_NAME"
+            if ! git diff --quiet HEAD FETCH_HEAD -- $app; then
+              echo "The app has changed again since this build started; leaving the .ipa to that build"
+              exit 0
+            fi
+            git checkout -q --detach FETCH_HEAD
+            cp "dist/SpaceAnarchy-$VERSION_NAME.ipa" "$out"
+            git add "$out"
+            git commit -q -m "Update $out [skip ci]"
+            git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - name: Publish a release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.ipa
