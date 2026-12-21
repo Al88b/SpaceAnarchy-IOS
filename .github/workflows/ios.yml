@@ -10,7 +10,7 @@
 # attaches the .ipa to a GitHub Release.
 #
 # The run also starts the game in the iPhone simulator, lets it play itself
-# for two minutes, and fails if it crashes.
+# for two minutes after the menus, and fails if it crashes.
 
 name: iOS build
 
@@ -87,7 +87,7 @@ jobs:
           xcrun simctl launch "$device" com.al88b.spaceanarchy -demo
 
           mkdir -p shots
-          for t in 3 15 30 45 60 75 90 105 120; do
+          for t in 5 25 40 55 70 85 100 115 130; do
             sleep_for=$(( t - ${last:-0} )); last=$t
             sleep "$sleep_for"
             xcrun simctl io "$device" screenshot "shots/$t.png" > /dev/null 2>&1

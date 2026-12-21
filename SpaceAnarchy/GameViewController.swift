@@ -257,8 +257,8 @@ final class GameViewController: UIViewController {
 
 	private func demoInput() {
 		demoFrame += 1
-		// Leave the title screen up for the first 4 seconds
-		if demoFrame < Game.fps * 4 { return }
+		// Leave the title and high score screens up for the first 30 seconds
+		if demoFrame < Game.fps * 30 { return }
 		// Press and release FIRE, so the menus see fresh presses
 		controls.fire = demoFrame % 120 < 90
 		if demoFrame % 20 == 0 {
