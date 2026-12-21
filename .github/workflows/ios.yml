@@ -91,7 +91,8 @@ jobs:
             sleep_for=$(( t - ${last:-0} )); last=$t
             sleep "$sleep_for"
             xcrun simctl io "$device" screenshot "shots/$t.png" > /dev/null 2>&1
-            if ! xcrun simctl spawn "$device" launchctl list | grep -q "com.al88b.spaceanarchy"; then
+            running=$(xcrun simctl spawn "$device" launchctl list || true)
+            if ! grep -q "com.al88b.spaceanarchy" <<< "$running"; then
               echo "::error::The game stopped running after about ${t}s"
               ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i spaceanarchy && \
                 head -c 6000 ~/Library/Logs/DiagnosticReports/SpaceAnarchy* 2>/dev/null
