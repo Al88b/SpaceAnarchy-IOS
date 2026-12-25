@@ -131,6 +131,11 @@ final class Game {
 	private var gameStartMs = -1
 	private var destroySoundPlayed = false, bossWarningPlayed = false
 
+	// Where the player was when the last life was lost, so the next life can
+	// carry on from there: time into the waves (ms) and the ship's position
+	private var deathElapsed = 0
+	private var deathX: Float = 0, deathY: Float = 0
+
 	private var winTimer = 0, loseTimer = 0, fireLock = 0
 	private var paused = false
 
@@ -334,7 +339,7 @@ final class Game {
 
 		if player == nil {
 			stageResetTimer -= 1
-			if stageResetTimer <= 0 { resetStage() }
+			if stageResetTimer <= 0 { respawnPlayer() }
 		}
 
 		doExplosions()
@@ -516,7 +521,7 @@ final class Game {
 
 			if e === player {
 				audio.playSound(Audio.sndPlayerDie, Audio.chPlayer)
-				lives -= 1
+				loseLife()
 			} else {
 				audio.playSound(Audio.sndAlienDie, Audio.chAny)
 				// Each enemy shouts or growls when it is shot down
@@ -558,6 +563,46 @@ final class Game {
 		bossWarningPlayed = false
 		winTimer = 0
 		loseTimer = 0
+	}
+
+	/// Takes a life and remembers where the player got to.
+	private func loseLife() {
+		lives -= 1
+
+		deathElapsed = playMs - gameStartMs
+		if let p = player {
+			deathX = p.x
+			deathY = p.y
+		}
+	}
+
+	/// Starts the next life from where the last one ended: same point in the
+	/// waves, same ship position, and the boss keeps the damage it has taken.
+	/// (startNewGame() still begins from the first wave.)
+	private func respawnPlayer() {
+		let bossHealth = boss?.health ?? Game.bossHealth
+
+		resetStage()
+
+		gameStartMs = playMs - deathElapsed
+
+		// Don't repeat announcements the player has already heard
+		destroySoundPlayed = deathElapsed >= Game.wave1Start - 2000
+		bossWarningPlayed = deathElapsed >= Game.bossSpawnMs - 1000
+
+		guard let p = player else { return }
+		p.x = min(deathX, Float(Game.screenWidth - p.w))
+		p.y = deathY
+
+		if deathElapsed >= Game.bossSpawnMs {
+			spawnBoss()
+			boss?.health = bossHealth
+			bossSpawned = true
+
+			// The boss flies back in from the right and is deadly to touch,
+			// so start the player in the left half, clear of it
+			p.x = min(p.x, Float(Game.screenWidth / 2 - p.w))
+		}
 	}
 
 	private func doEnemies() {
@@ -812,7 +857,7 @@ final class Game {
 			p.health = 0
 			addExplosions(Int(p.x), Int(p.y), 32)
 			audio.playSound(Audio.sndPlayerDie, Audio.chPlayer)
-			lives -= 1
+			loseLife()
 		}
 	}
 
